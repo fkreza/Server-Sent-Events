@@ -1,0 +1,206 @@
+@page "/events"
+@rendermode InteractiveServer
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components
+@implements IAsyncDisposable
+
+<PageTitle>رویدادها - Server-Sent Events</PageTitle>
+
+<div class="container mt-4">
+    <div class="row">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
+                    <h4>جریان رویدادها (Event Stream)</h4>
+                    <div>
+                        @if (isConnected)
+                        {
+                            <span class="badge bg-light text-success">متصل</span>
+                        }
+                        else
+                        {
+                            <span class="badge bg-light text-danger">قطع شده</span>
+                        }
+                    </div>
+                </div>
+                <div class="card-body">
+                    <div class="mb-3">
+                        <button class="btn btn-primary me-2" @onclick="StartStream" disabled="@isConnected">
+                            شروع دریافت رویدادها
+                        </button>
+                        <button class="btn btn-danger me-2" @onclick="StopStream" disabled="@(!isConnected)">
+                            توقف دریافت
+                        </button>
+                        <button class="btn btn-secondary" @onclick="ClearEvents">
+                            پاک کردن لیست
+                        </button>
+                        <span class="ms-3">تعداد رویدادها: <strong>@events.Count</strong></span>
+                    </div>
+
+                    <div class="alert alert-info">
+                        <strong>نکته:</strong> رویدادها هر 2 ثانیه یکبار از سرور ارسال می‌شوند.
+                    </div>
+
+                    <div class="events-container" style="max-height: 500px; overflow-y: auto; border: 1px solid #dee2e6; border-radius: 0.25rem; padding: 1rem;">
+                        @if (events.Count == 0)
+                        {
+                            <p class="text-muted text-center">هنوز رویدادی دریافت نشده است. روی دکمه "شروع دریافت رویدادها" کلیک کنید.</p>
+                        }
+                        else
+                        {
+                            @foreach (var evt in events.OrderByDescending(e => e.ReceivedAt))
+                            {
+                                <div class="card mb-2 @GetEventCardClass(evt)">
+                                    <div class="card-body">
+                                        <div class="d-flex justify-content-between">
+                                            <div>
+                                                <h6 class="card-title">رویداد #@evt.Id</h6>
+                                                <p class="card-text mb-1">@evt.Message</p>
+                                                <small class="text-muted">@evt.Timestamp</small>
+                                            </div>
+                                            <div>
+                                                <span class="badge bg-info">Value: @evt.Data?.Value</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Inject] private IHttpClientFactory HttpClientFactory { get; set; } = default!;
+    
+    private HttpClient? httpClient;
+    private CancellationTokenSource? cancellationTokenSource;
+    private bool isConnected = false;
+    private List<EventData> events = new();
+
+    protected override void OnInitialized()
+    {
+        httpClient = HttpClientFactory.CreateClient("SSEApi");
+    }
+
+    private async Task StartStream()
+    {
+        if (isConnected || httpClient == null) return;
+
+        isConnected = true;
+        cancellationTokenSource = new CancellationTokenSource();
+
+        try
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, "api/events/stream");
+            var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationTokenSource.Token);
+            response.EnsureSuccessStatusCode();
+
+            using var stream = await response.Content.ReadAsStreamAsync(cancellationTokenSource.Token);
+            using var reader = new StreamReader(stream);
+
+            string? line;
+            string eventId = "";
+            string eventData = "";
+
+            while (!cancellationTokenSource.Token.IsCancellationRequested && (line = await reader.ReadLineAsync()) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    if (!string.IsNullOrEmpty(eventData))
+                    {
+                        try
+                        {
+                            var data = JsonSerializer.Deserialize<EventData>(eventData);
+                            if (data != null)
+                            {
+                                data.ReceivedAt = DateTime.Now;
+                                events.Insert(0, data);
+                                
+                                // Keep only last 50 events
+                                if (events.Count > 50)
+                                {
+                                    events.RemoveAt(events.Count - 1);
+                                }
+
+                                await InvokeAsync(StateHasChanged);
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                            // Ignore JSON parse errors
+                        }
+                    }
+                    eventData = "";
+                    eventId = "";
+                    continue;
+                }
+
+                if (line.StartsWith("id:"))
+                {
+                    eventId = line.Substring(3).Trim();
+                }
+                else if (line.StartsWith("data:"))
+                {
+                    eventData = line.Substring(5).Trim();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when cancellation is requested
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error: {ex.Message}");
+        }
+        finally
+        {
+            isConnected = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void StopStream()
+    {
+        cancellationTokenSource?.Cancel();
+        isConnected = false;
+    }
+
+    private void ClearEvents()
+    {
+        events.Clear();
+        StateHasChanged();
+    }
+
+    private string GetEventCardClass(EventData evt)
+    {
+        return evt.Id % 2 == 0 ? "border-primary" : "border-success";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        StopStream();
+        cancellationTokenSource?.Dispose();
+        // Don't dispose httpClient as it's managed by IHttpClientFactory
+        await ValueTask.CompletedTask;
+    }
+
+    private class EventData
+    {
+        public int Id { get; set; }
+        public string Message { get; set; } = "";
+        public string Timestamp { get; set; } = "";
+        public DateTime ReceivedAt { get; set; }
+        public DataInfo? Data { get; set; }
+    }
+
+    private class DataInfo
+    {
+        public int Value { get; set; }
+    }
+}
+

@@ -1,0 +1,18 @@
+<Router AppAssembly="@typeof(Program).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="@routeData" DefaultLayout="@typeof(Layout.MainLayout)" />
+    </Found>
+    <NotFound>
+        <PageTitle>صفحه یافت نشد</PageTitle>
+        <LayoutView Layout="@typeof(Layout.MainLayout)">
+            <div class="container mt-4">
+                <div class="alert alert-warning">
+                    <h4>صفحه یافت نشد</h4>
+                    <p>صفحه مورد نظر شما یافت نشد.</p>
+                    <a href="/" class="btn btn-primary">بازگشت به صفحه اصلی</a>
+                </div>
+            </div>
+        </LayoutView>
+    </NotFound>
+</Router>
+
